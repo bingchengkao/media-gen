@@ -32,6 +32,9 @@ Why it exists and every decision behind it: the `web-animation-skills` repo, tic
 - Without the Google key, nothing changes: same tools, same lists, no call to Google.
 - With it, a Google model that AI Studio offers to the key runs there. The provider is settled
   before anything is sent; a sent request never moves to the other provider on its own.
+- First real run, 2026-12-17: Nano Banana 3 on AI Studio, two 1K images, estimated US$0.04 and
+  US$0.037 each. Google answers in jpeg unless asked, so with no `output_format` the out_path's
+  extension picks png or jpeg; otherwise `x.png` came back as `x.jpg`.
 
 ## Every agent, not only Claude Code (2026-12-17)
 

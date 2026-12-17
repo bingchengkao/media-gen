@@ -202,6 +202,14 @@ check(
   text(made).replace(/\s+/g, ' ').slice(0, 220),
 );
 
+const asJpeg = await g({ out_path: path.join(outDir, 'j.jpg') });
+const asJpegFile = asJpeg.isError ? '' : JSON.parse(text(asJpeg)).files?.[0] ?? '';
+check(
+  "google: out_path's extension picks the format (Google defaults to jpeg)",
+  /\.png$/.test(madeReport.files?.[0] ?? '') && /\.jpg$/.test(asJpegFile),
+  `${madeReport.files?.[0]} ${asJpegFile}`,
+);
+
 const viaOpenRouter = await g({ provider: 'openrouter' });
 check("google: provider 'openrouter' is honoured", viaOpenRouter.isError && /MEDIA_GEN_API_KEY is not set/.test(text(viaOpenRouter)));
 

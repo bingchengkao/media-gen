@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 
-const SERVER = { name: 'media-gen', version: '0.2.4' };
+const SERVER = { name: 'media-gen', version: '0.3.0' };
 const API = 'https://openrouter.ai/api/v1';
 const PROTOCOL = '2025-06-18';
 
@@ -815,7 +815,8 @@ async function generateGoogleImage(a, model) {
   if (a.quality != null) {
     throw new ToolError("quality is not an option on Google AI Studio's image models; leave it out (resolution sets the size). Nothing was generated or spent.");
   }
-  const format = a.output_format?.toLowerCase();
+  // Google answers in jpeg unless asked, so with no output_format the out_path's extension decides.
+  const format = a.output_format?.toLowerCase() ?? { '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg' }[path.extname(outPath).toLowerCase()];
   let mime;
   if (format === 'png') mime = 'image/png';
   else if (format === 'jpg' || format === 'jpeg') mime = 'image/jpeg';

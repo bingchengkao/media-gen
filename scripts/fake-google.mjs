@@ -10,6 +10,8 @@ const realFetch = globalThis.fetch;
 const HOST = 'https://generativelanguage.googleapis.com/';
 // A 1×1 transparent PNG.
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+// Enough of a JPEG header for the server to tell it from a PNG.
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]).toString('base64');
 
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const refuse = (message) => json(400, { error: { code: 400, status: 'FAKE_REFUSED', message: `fake-google: ${message}` } });
@@ -53,12 +55,15 @@ globalThis.fetch = async (input, init = {}) => {
       // Usage without the per-modality breakdown: the cost must not fall back to the text rate.
       return json(200, { id: 'fake', status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: PNG }] }], usage: { total_input_tokens: 10, total_output_tokens: 1120 } });
     }
+    // Like the real API: jpeg unless the request asks for png.
+    const png = body.response_format.mime_type === 'image/png';
+    const made = png ? { mime_type: 'image/png', data: PNG } : { mime_type: 'image/jpeg', data: JPEG };
     return json(200, {
       id: 'fake',
       status: 'completed',
       steps: [
-        { type: 'thought', content: [{ type: 'image', mime_type: 'image/png', data: PNG }] },
-        { type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: PNG }] },
+        { type: 'thought', content: [{ type: 'image', ...made }] },
+        { type: 'model_output', content: [{ type: 'image', ...made }] },
       ],
       usage: {
         total_input_tokens: 100,
