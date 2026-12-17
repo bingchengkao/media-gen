@@ -58,12 +58,16 @@ const compact = (obj) =>
 const KEY_VAR = 'MEDIA_GEN_API_KEY';
 const GOOGLE_KEY_VAR = 'MEDIA_GEN_GOOGLE_API_KEY';
 
+// Each agent hands its MCP servers an environment its own way. Find the one running this server.
 const whereToPut = (name) => [
   `   - Claude Code, terminal or desktop app: ~/.claude/settings.json, "env": { "${name}": "<the key>" }. The desktop app does not read shell profiles.`,
-  `   - An agent started from a terminal: export ${name}=<the key> in the shell profile, e.g. ~/.zshenv.`,
-  `   - Codex: it does not pass the shell environment on by itself. Also list "${name}" in env_vars in this server's [mcp_servers.<name>] table in ~/.codex/config.toml.`,
-  '   - Any other agent: its own setting for the environment of MCP servers.',
-  '   The key then sits in a plain-text file; that is the trade-off of this setup.',
+  `   - Gemini CLI: gemini extensions config media-gen. It asks for the key and stores it as a sensitive setting.`,
+  `   - Codex, installed as a plugin: export ${name}=<the key> in the shell profile (e.g. ~/.zshenv) and start Codex from a new terminal; the plugin passes it on. Set up by hand in ~/.codex/config.toml: also list "${name}" in env_vars in this server's [mcp_servers.<name>] table.`,
+  `   - Antigravity: add "env": { "${name}": "<the key>" } to the media-gen server in ~/.gemini/config/plugins/media-gen/mcp_config.json. Reinstalling the plugin resets that file.`,
+  `   - opencode: "environment": { "${name}": "{env:${name}}" } on this server in ~/.config/opencode/opencode.json, with the key exported in the shell profile.`,
+  `   - Cursor: "env": { "${name}": "\${env:${name}}" } on this server in ~/.cursor/mcp.json, with the key exported in the shell profile.`,
+  `   - Any other agent: its own setting for the environment of MCP servers; started from a terminal, export ${name}=<the key> in the shell profile.`,
+  '   In most of these the key sits in a plain-text file; that is the trade-off of this setup.',
 ];
 
 const NO_KEY = [

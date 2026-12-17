@@ -8,6 +8,7 @@
 // The Google checks that need a key run against scripts/fake-google.mjs, never against Google.
 
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,11 +16,40 @@ import path from 'node:path';
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const out = path.join(os.tmpdir(), 'media-gen-smoke', 'never.png');
 
+// ── One plugin, one manifest per agent: they must agree ──
+
+const KEYS = ['MEDIA_GEN_API_KEY', 'MEDIA_GEN_GOOGLE_API_KEY'];
+const manifest = (file) => JSON.parse(readFileSync(path.join(root, file), 'utf8'));
+const claude = manifest('.claude-plugin/plugin.json');
+const codex = manifest('.codex-plugin/plugin.json');
+const cursor = manifest('.cursor-plugin/plugin.json');
+const gemini = manifest('gemini-extension.json');
+const mcp = manifest('mcp.json');
+const market = manifest('.claude-plugin/marketplace.json');
+const versions = [claude, codex, cursor, gemini].map((m) => m.version);
+const preflight = [
+  ['manifests: one name and one version', [claude, codex, cursor, gemini].every((m) => m.name === 'media-gen') && new Set(versions).size === 1, versions.join(', ')],
+  ['marketplace: the repo root is the plugin', market.plugins?.[0]?.source === './'],
+  ['claude: server in mcp.json, by path (inline is lost on Antigravity; .mcp.json would also load as project config)', claude.mcpServers === './mcp.json' && /\$\{CLAUDE_PLUGIN_ROOT\}\/server\/index\.mjs/.test(JSON.stringify(mcp))],
+  [
+    'codex: relative server, both keys passed on, 15-minute timeout',
+    (() => {
+      const s = codex.mcpServers?.['media-gen'] ?? {};
+      return s.cwd === '.' && s.args?.[0] === './server/index.mjs' && KEYS.every((k) => s.env_vars?.includes(k)) && s.tool_timeout_sec >= 900;
+    })(),
+  ],
+  [
+    'gemini: both keys as sensitive settings, 15-minute timeout',
+    KEYS.every((k) => gemini.settings?.some((s) => s.envVar === k && s.sensitive)) && gemini.mcpServers?.['media-gen']?.timeout >= 900000,
+  ],
+  ['cursor: reuses mcp.json', cursor.mcpServers === './mcp.json'],
+];
+
 function start(extraEnv = {}, nodeArgs = []) {
   const env = { ...process.env, ...extraEnv };
   if (!('MEDIA_GEN_API_KEY' in extraEnv)) delete env.MEDIA_GEN_API_KEY;
   if (!('MEDIA_GEN_GOOGLE_API_KEY' in extraEnv)) delete env.MEDIA_GEN_GOOGLE_API_KEY;
-  const child = spawn('node', [...nodeArgs, path.join(root, 'plugins/media-gen/server/index.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn('node', [...nodeArgs, path.join(root, 'server/index.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   const waiting = new Map();
   let buffered = '';
   child.stdout.on('data', (bytes) => {
@@ -49,6 +79,8 @@ const check = (label, ok, detail = '') => {
   if (!ok) failed++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? ` — ${detail}` : ''}`);
 };
+
+for (const [label, ok, detail] of preflight) check(label, ok, detail);
 
 const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '0' } });
 check('initialize', init.result?.serverInfo?.name === 'media-gen');

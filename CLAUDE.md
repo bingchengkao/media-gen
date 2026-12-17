@@ -1,13 +1,13 @@
 # media-gen
 
-One Claude Code plugin, `media-gen`, in a repo that is its own marketplace
-(`.claude-plugin/marketplace.json`). It makes images, music, speech and video through OpenRouter,
+One plugin, `media-gen`, for every mainstream agent: the repo root is the plugin, and the repo is its
+own marketplace (`.claude-plugin/marketplace.json`, which Codex reads too). It makes images, music, speech and video through OpenRouter,
 and images through Google AI Studio when the user connects it.
 Why it exists and every decision behind it: the `web-animation-skills` repo, ticket 07 and
 `decisions.md` 〈Q5 追問〉 under `.scratch/studio-rethink/`.
 
-- `plugins/media-gen/skills/generate/SKILL.md` — the one skill: when to ask, how to choose, what to report.
-- `plugins/media-gen/server/index.mjs` — MCP server, no dependencies. Reads the keys from `MEDIA_GEN_API_KEY`
+- `skills/generate/SKILL.md` — the one skill: when to ask, how to choose, what to report.
+- `server/index.mjs` — MCP server, no dependencies. Reads the keys from `MEDIA_GEN_API_KEY`
   and, optionally, `MEDIA_GEN_GOOGLE_API_KEY`.
 - `scripts/smoke.mjs` — checks the server without a key; spends nothing. Run it after every server change.
   Its Google checks load `scripts/fake-google.mjs`, a stand-in for Google's API.
@@ -33,13 +33,38 @@ Why it exists and every decision behind it: the `web-animation-skills` repo, tic
 - With it, a Google model that AI Studio offers to the key runs there. The provider is settled
   before anything is sent; a sent request never moves to the other provider on its own.
 
+## Every agent, not only Claude Code (2026-12-17)
+
+The user's rule: the public repo works in the mainstream agents, not just Claude Code. One skill, one
+server, and beside them one manifest per agent. On 2026-12-17 each was installed in a clean home
+and registered the skill and the server, except Cursor's; no tool was yet run through these routes:
+
+- `.claude-plugin/plugin.json` + `mcp.json` — Claude Code. The server is in its own file, named by
+  path (`"mcpServers": "./mcp.json"`). Not inline: Antigravity's `agy plugin install` converts a
+  Claude plugin and skips inline servers (it installed the skill with no tools behind it). Not
+  `.mcp.json`: at the repo root, Claude Code also loads that as project config, so anyone who opens
+  the repo got a second media-gen with `${CLAUDE_PLUGIN_ROOT}` unexpanded.
+- `.codex-plugin/plugin.json` — Codex. It reads our marketplace.json and would take the Claude
+  manifest, but leaves `${CLAUDE_PLUGIN_ROOT}` unexpanded, passes no environment to MCP servers
+  unless listed in `env_vars`, and stops tools after 60 s. Its own manifest uses a relative arg with
+  `cwd: "."`, lists both keys, and sets `tool_timeout_sec`. It replaces the `mcp.json` entry.
+- `gemini-extension.json` — Gemini CLI. Must sit at the repo root and only reads skills from
+  `<root>/skills/`: that is why the plugin moved to the root. Keys come in through `settings`
+  (its servers get no `*KEY*` variables otherwise); `timeout` in ms.
+- `.cursor-plugin/` — Cursor (now "Grok Build"). Written from its docs, not yet installed for real.
+  It enforces skill name == folder name, so the skill stays `skills/generate`.
+- Antigravity has no manifest of its own here: it converts the Claude plugin.
+- opencode and anything else: by hand, in the README.
+
+Long calls: a song or a video check can run ten minutes. Every manifest that has a timeout sets 15.
+
 ## Conventions
 
 - SKILL.md is English. Whatever the model says to the user is in the user's language.
 - Model names go stale monthly. The skill names families and says how to look models up; it never
   lists model ids.
 - Installs copy into the plugin cache and `claude plugin update` compares the version string: bump
-  `version` in `plugins/media-gen/.claude-plugin/plugin.json` after changes are reviewed, then
+  `version` in every manifest (smoke checks they agree) after changes are reviewed, then
   `claude plugin marketplace update media-gen` and `claude plugin update media-gen@media-gen`.
   On this machine the marketplace is this folder. Right after the first install the server ran
   straight from the repo; after `claude plugin update` it ran from the cache copy. Which one a

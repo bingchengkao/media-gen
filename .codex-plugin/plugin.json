@@ -1,0 +1,32 @@
+{
+  "name": "media-gen",
+  "version": "0.2.4",
+  "description": "Generate images, music, speech and video through OpenRouter on your own key, and images through Google AI Studio too if you connect it. Asks before it starts spending, and tells you what each generation cost and where it ran.",
+  "author": {
+    "name": "bingchengkao",
+    "email": "bingchengkao@gmail.com"
+  },
+  "keywords": [
+    "image",
+    "music",
+    "speech",
+    "video",
+    "generation",
+    "openrouter"
+  ],
+  "skills": "./skills/",
+  "mcpServers": {
+    "media-gen": {
+      "command": "node",
+      "args": [
+        "./server/index.mjs"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "MEDIA_GEN_API_KEY",
+        "MEDIA_GEN_GOOGLE_API_KEY"
+      ],
+      "tool_timeout_sec": 900
+    }
+  }
+}
