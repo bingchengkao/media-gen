@@ -40,7 +40,9 @@ Why it exists and every decision behind it: the `web-animation-skills` repo, tic
 
 The user's rule: the public repo works in the mainstream agents, not just Claude Code. One skill, one
 server, and beside them one manifest per agent. On 2026-12-17 each was installed in a clean home
-and registered the skill and the server, except Cursor's; no tool was yet run through these routes:
+and registered the skill and the server, except Cursor's. Codex's plugin route then ran
+list_models end to end with both keys (0.3.0, a clean CODEX_HOME; `codex exec` needs
+`--dangerously-bypass-approvals-and-sandbox`, since exec mode cancels MCP calls it cannot ask about):
 
 - `.claude-plugin/plugin.json` + `mcp.json` — Claude Code. The server is in its own file, named by
   path (`"mcpServers": "./mcp.json"`). Not inline: Antigravity's `agy plugin install` converts a

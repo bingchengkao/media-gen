@@ -38,7 +38,8 @@ no dependencies). The repo root is the plugin, with one manifest per agent besid
 | opencode, others | by hand: [Any other agent](#any-other-agent) | opencode: yes |
 
 "Checked" (2026-12-17) means the install was run in a clean home and the agent registered both the
-skill and the server. Only Antigravity and opencode have also run a tool end to end, set up by hand.
+skill and the server. Codex, installed as a plugin, has also run a tool end to end with both keys
+passed on; so have Antigravity and opencode, set up by hand.
 
 The GitHub repo is private: installing from it needs a GitHub account with access to it, signed in
 to `git` on that machine. Without access, clone it and give the clone's path in place of
