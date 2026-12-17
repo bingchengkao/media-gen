@@ -1,13 +1,13 @@
 ---
 name: generate
-description: Make images, music, speech and video with today's best models on OpenRouter — Nano Banana, GPT Image, FLUX, Lyria and whatever is newest — saved straight into the project. Use this whenever the work would be better with real media than a placeholder, even if the user never says "generate" — a hero image or background for a page, sprites or textures for a game, a few directions to choose between (logos, moods, styles), a jingle or loop for an animation, a voice-over or narration (生圖、畫一張、配樂、做首歌、配音、旁白). It picks the right model for the job, checks every result against the brief and redoes the ones that miss, then says which model it used and what it cost. Spends the user's own OpenRouter credit, so it asks before the first generation. Video only when the user brings it up.
+description: Make images, music, speech and video with today's best models on OpenRouter — Nano Banana, GPT Image, FLUX, Lyria and whatever is newest — saved straight into the project. Use this whenever the work would be better with real media than a placeholder, even if the user never says "generate" — a hero image or background for a page, sprites or textures for a game, a few directions to choose between (logos, moods, styles), a jingle or loop for an animation, a voice-over or narration (生圖、畫一張、配樂、做首歌、配音、旁白). It picks the right model for the job, checks every result against the brief and redoes the ones that miss, then says which model and provider it used and what it cost. Runs on OpenRouter, and Google image models on Google AI Studio once the user connects it (接 Google AI Studio、Gemini API key). Spends the user's own credit, so it asks before the first generation. Video only when the user brings it up.
 ---
 
 # Generate
 
-You can make images, music, speech and video through OpenRouter with the `media-gen` tools. Every
-generation spends the user's money, from a key they set up themselves. You never see that key and
-never ask for it.
+You can make images, music, speech and video through OpenRouter with the `media-gen` tools, and
+images through Google AI Studio too if the user has connected it. Every generation spends the
+user's money, from keys they set up themselves. You never see those keys and never ask for them.
 
 ## Before you spend
 
@@ -34,15 +34,31 @@ medium and choose from what is there today. The choice is yours; you don't need 
 - **Speech**: make sure the voice speaks the language of the text.
 - **Video**: check the durations, resolutions and price per second before you pick.
 
-Before you first use a model in a conversation, read its guide at
-`https://openrouter.ai/<model id>/llms.txt` for the fields it accepts, and look up how its maker
-says to prompt it. Write the prompt the way that model wants it. Token-priced estimates in
+Before you first use a model in a conversation, read its guide for the fields it accepts —
+`https://openrouter.ai/<model id>/llms.txt` on OpenRouter, the row's `guide` link on Google AI
+Studio — and look up how its maker says to prompt it. Write the prompt the way that model wants it. Token-priced estimates in
 `list_models` assume one standard 1K image; bigger or high-quality images cost several times more,
 and the first real result tells you the true price.
 
 Save it where the work belongs: `out_path` decides that. Give it as an absolute path — a relative
 one is read from wherever the agent started the server, which may not be the project. If the folder
 has its own conventions (its CLAUDE.md or AGENTS.md usually says), follow them.
+
+## Providers
+
+OpenRouter is the default, and the only provider for music, speech and video. Google AI Studio is
+optional, for images: once the user has set `MEDIA_GEN_GOOGLE_API_KEY`, a Google model that AI
+Studio offers runs there by itself, and `list_models` shows each model on the provider it will run
+on. The server decides; leave `provider` out.
+
+- **Connecting it**: only when the user brings it up — they have a Google AI Studio or Gemini API
+  key, or want Google's models through Google. Call `list_models` with `kind: image` and `provider:
+  google-ai-studio`; while it isn't connected, that spends nothing and answers with the steps. Walk
+  the user through them as with the OpenRouter key. The key goes in an environment variable on
+  their machine, never in this skill's files or the repo it came from.
+- **Set `provider` only** when the user asks for one provider for this job, or to move a failed
+  request to the other one. A request that failed may still have been charged, and the other
+  provider prices it differently, so move only with the user's yes.
 
 ## Exploring directions
 
@@ -93,9 +109,10 @@ beside the first as name-2, name-3; say which file is the one to use.
 
 ## Report
 
-Tell the user, in their language, which model you used, how many tries it took, and the total cost
-of all of them. The tool reports each charge; if it says a charge wasn't reported, say that rather
-than guess.
+Tell the user, in their language, which model and which provider you used, how many tries it took,
+and the total cost of all of them. The tool reports each cost and its basis: OpenRouter reports
+what it charged; for Google AI Studio the server works the cost out from Google's published prices,
+so call that an estimate. If it says a cost isn't known, say that rather than guess.
 
 ## When it isn't set up
 
@@ -109,4 +126,5 @@ than guess.
 - **A call timed out or failed with no result**: don't assume nothing was spent. The server may
   have finished and saved the file after the agent stopped waiting, so look at `out_path` first,
   then `check_balance` (its totals can lag a few minutes). Regenerate only when the file isn't
-  there, and count what was charged.
+  there, and count what was charged. `check_balance` covers OpenRouter only; Google AI Studio's
+  spending shows on its Spend page, https://aistudio.google.com/spend.

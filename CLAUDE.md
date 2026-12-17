@@ -1,13 +1,16 @@
 # media-gen
 
 One Claude Code plugin, `media-gen`, in a repo that is its own marketplace
-(`.claude-plugin/marketplace.json`). It makes images, music, speech and video through OpenRouter.
+(`.claude-plugin/marketplace.json`). It makes images, music, speech and video through OpenRouter,
+and images through Google AI Studio when the user connects it.
 Why it exists and every decision behind it: the `web-animation-skills` repo, ticket 07 and
 `decisions.md` 〈Q5 追問〉 under `.scratch/studio-rethink/`.
 
 - `plugins/media-gen/skills/generate/SKILL.md` — the one skill: when to ask, how to choose, what to report.
-- `plugins/media-gen/server/index.mjs` — MCP server, no dependencies. Reads the key from `MEDIA_GEN_API_KEY`.
+- `plugins/media-gen/server/index.mjs` — MCP server, no dependencies. Reads the keys from `MEDIA_GEN_API_KEY`
+  and, optionally, `MEDIA_GEN_GOOGLE_API_KEY`.
 - `scripts/smoke.mjs` — checks the server without a key; spends nothing. Run it after every server change.
+  Its Google checks load `scripts/fake-google.mjs`, a stand-in for Google's API.
 
 ## Rules that are the user's, not ours to soften
 
@@ -15,12 +18,20 @@ Why it exists and every decision behind it: the `web-animation-skills` repo, tic
   in one request or an estimated US$1.5+ (raised from 8 and US$1 on 2026-10-05, so a round of
   exploring directions fits under it).
 - Video: never offered unless the user brought it up; a yes before every single video.
-- After every generation: which model, what it cost.
+- After every generation: which model, which provider, what it cost — and for Google, that the cost
+  is worked out from its published prices, since Google reports only tokens.
 - The key never reaches the model: not in a tool result, not in an error, not on disk.
 - The key comes from one environment variable, `MEDIA_GEN_API_KEY`, and nowhere else (2026-10-01).
   Claude Code's plugin settings (`userConfig`, `claude plugin configure`) were tried and dropped:
   too much for the user to follow, and after `claude plugin update` the stored key reached the
   server empty. Don't bring them back, and don't add fallback variable names.
+- Google AI Studio is optional and images only (2026-12-17). Its key comes from one more environment
+  variable, `MEDIA_GEN_GOOGLE_API_KEY`, and nowhere else: the user chose that over a key file, which
+  would have connected without a restart. Never read `GEMINI_API_KEY` or `GOOGLE_API_KEY`: they may
+  belong to another project's billing.
+- Without the Google key, nothing changes: same tools, same lists, no call to Google.
+- With it, a Google model that AI Studio offers to the key runs there. The provider is settled
+  before anything is sent; a sent request never moves to the other provider on its own.
 
 ## Conventions
 

@@ -4,7 +4,8 @@
 //
 //   node scripts/smoke.mjs
 //
-// Runs with MEDIA_GEN_API_KEY removed, so it can never spend money.
+// Runs with MEDIA_GEN_API_KEY and MEDIA_GEN_GOOGLE_API_KEY removed, so it can never spend money.
+// The Google checks that need a key run against scripts/fake-google.mjs, never against Google.
 
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -14,10 +15,11 @@ import path from 'node:path';
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const out = path.join(os.tmpdir(), 'media-gen-smoke', 'never.png');
 
-function start(extraEnv = {}) {
+function start(extraEnv = {}, nodeArgs = []) {
   const env = { ...process.env, ...extraEnv };
   if (!('MEDIA_GEN_API_KEY' in extraEnv)) delete env.MEDIA_GEN_API_KEY;
-  const child = spawn('node', [path.join(root, 'plugins/media-gen/server/index.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+  if (!('MEDIA_GEN_GOOGLE_API_KEY' in extraEnv)) delete env.MEDIA_GEN_GOOGLE_API_KEY;
+  const child = spawn('node', [...nodeArgs, path.join(root, 'plugins/media-gen/server/index.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   const waiting = new Map();
   let buffered = '';
   child.stdout.on('data', (bytes) => {
@@ -114,6 +116,94 @@ check('balance without key: says so', balance.isError && /MEDIA_GEN_API_KEY is n
 
 const unknown = await rpc('no/such/method');
 check('unknown method: JSON-RPC error', unknown.error?.code === -32601);
+
+// ── Google AI Studio ──
+
+const noGoogle = await call('list_models', { kind: 'image', provider: 'google-ai-studio' });
+check('google, not connected: list_models gives the steps', noGoogle.isError && /MEDIA_GEN_GOOGLE_API_KEY is not set/.test(text(noGoogle)) && /aistudio\.google\.com\/spend/.test(text(noGoogle)));
+
+const noGoogleImage = await call('generate_image', { model: 'google/gemini-nano-banana-3', provider: 'google-ai-studio', prompt: 'x', out_path: out });
+check('google, not connected: generate_image refuses before spending', noGoogleImage.isError && /MEDIA_GEN_GOOGLE_API_KEY is not set/.test(text(noGoogleImage)));
+
+const plainRows = JSON.parse(text(await call('list_models', { kind: 'image', match: 'gemini' })));
+check('google, not connected: image list as before, no provider column', plainRows.length > 0 && plainRows.every((r) => r.provider === undefined));
+
+const fakeKey = 'AIzaFAKE' + 'x'.repeat(31);
+const garbledGoogle = start({ MEDIA_GEN_GOOGLE_API_KEY: `${fakeKey}\nsecondline` });
+await garbledGoogle.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '0' } });
+const garbledG = await garbledGoogle.call('generate_image', { model: 'google/gemini-nano-banana-3', prompt: 'x', out_path: out });
+check('google, garbled key: refused without quoting it', garbledG.isError && /MEDIA_GEN_GOOGLE_API_KEY has spaces/.test(text(garbledG)) && !text(garbledG).includes('FAKE'));
+garbledGoogle.child.kill();
+
+const outDir = path.join(os.tmpdir(), `media-gen-smoke-${process.pid}`);
+const google = start({ MEDIA_GEN_GOOGLE_API_KEY: fakeKey }, ['--import', path.join(root, 'scripts/fake-google.mjs')]);
+await google.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '0' } });
+const g = (args) => google.call('generate_image', { model: 'google/gemini-nano-banana-3', prompt: 'x', out_path: path.join(outDir, 'g.png'), ...args });
+
+const merged = JSON.parse(text(await google.call('list_models', { kind: 'image', match: 'gemini' })));
+const nb3 = merged.find((r) => r.id === 'google/gemini-nano-banana-3');
+check(
+  'google: one row per model, on the provider it runs on, priced from Google\'s page',
+  nb3?.provider === 'google-ai-studio' && /also_on|openrouter/.test(JSON.stringify(nb3)) && /per 1K image/.test(nb3.price) &&
+    merged.filter((r) => r.id === nb3.id).length === 1 && merged.some((r) => r.provider === 'openrouter') && !merged.some((r) => /hydrogen/.test(r.id)),
+  nb3?.price,
+);
+
+const unpricedRow = merged.some((r) => /unpriced/.test(r.id ?? ''));
+const unpricedRoute = await g({ model: 'google/gemini-unpriced-image-preview' });
+check(
+  'google: a model not on the price page is neither listed nor routed to Google',
+  !unpricedRow && unpricedRoute.isError && /MEDIA_GEN_API_KEY is not set/.test(text(unpricedRoute)),
+);
+
+const unpricedForced = await g({ model: 'google/gemini-unpriced-image-preview', provider: 'google-ai-studio' });
+check('google: forced onto Google unpriced, even one image asks first', asks(unpricedForced), text(unpricedForced).slice(0, 120));
+
+const noTokens = JSON.parse(text(await g({ prompt: 'notokens' })));
+check('google: no image-token breakdown still prices the image as an image', noTokens.cost_usd >= 0.03, String(noTokens.cost_usd));
+
+const made = await g({});
+const madeReport = made.isError ? {} : JSON.parse(text(made));
+check(
+  'google: makes the image, skips thought images, names the provider, estimates the cost',
+  madeReport.provider === 'Google AI Studio' && madeReport.files?.length === 1 && typeof madeReport.cost_usd === 'number' && /estimated/.test(madeReport.cost_basis),
+  text(made).replace(/\s+/g, ' ').slice(0, 220),
+);
+
+const viaOpenRouter = await g({ provider: 'openrouter' });
+check("google: provider 'openrouter' is honoured", viaOpenRouter.isError && /MEDIA_GEN_API_KEY is not set/.test(text(viaOpenRouter)));
+
+const notOnGoogle = await google.call('generate_image', { model: 'black-forest-labs/flux-3-1-image', prompt: 'x', out_path: out });
+check('google: other makers stay on OpenRouter', notOnGoogle.isError && /MEDIA_GEN_API_KEY is not set/.test(text(notOnGoogle)));
+
+const quality = await g({ quality: 'high' });
+check('google: an option it lacks is refused, not dropped', quality.isError && /quality is not an option/.test(text(quality)));
+
+const many = await g({ count: 12 });
+check('google: 12 images asks first, naming the provider', asks(many) && /Google AI Studio/.test(text(many)) && /US\$0\.\d/.test(text(many)), text(many).slice(0, 120));
+
+const eightK = await g({ count: 5, resolution: '8K' });
+check('google: priced by size, so five 8K images ask first', asks(eightK), text(eightK).slice(0, 120));
+
+const quota = await g({ prompt: 'quota' });
+check('google: a refusal stays on Google and hides the key', quota.isError && /429/.test(text(quota)) && /Nothing was moved to OpenRouter/.test(text(quota)) && !text(quota).includes('FAKE'));
+
+const refused = await g({ prompt: 'refuse' });
+check('google: a prompt it refuses says so', !refused.isError && /No image came back/.test(text(refused)) && /cannot make that/.test(text(refused)));
+
+const withRef = await g({ references: [madeReport.files?.[0] ?? 'missing.png'] });
+check('google: a reference image goes as raw base64', !withRef.isError && JSON.parse(text(withRef)).files?.length === 1, text(withRef).slice(0, 120));
+google.child.kill();
+
+const refusedKey = start({ MEDIA_GEN_GOOGLE_API_KEY: 'refused' + 'y'.repeat(30) }, ['--import', path.join(root, 'scripts/fake-google.mjs')]);
+await refusedKey.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '0' } });
+const badKey = await refusedKey.call('generate_image', { model: 'google/gemini-nano-banana-3', prompt: 'x', out_path: out });
+check(
+  'google: a refused key is an error that says nothing was spent and points at the key',
+  badKey.isError && /nothing was sent or spent/.test(text(badKey)) && /MEDIA_GEN_GOOGLE_API_KEY: the whole key/.test(text(badKey)),
+  text(badKey).slice(0, 160),
+);
+refusedKey.child.kill();
 
 server.kill();
 console.log(failed ? `\n${failed} failed` : '\nall passed');

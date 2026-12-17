@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// media-gen: an MCP server that generates images, music, speech and video through OpenRouter.
+// media-gen: an MCP server that generates images, music, speech and video through OpenRouter,
+// and images through Google AI Studio too when the user connects it.
 //
 // No dependencies: Node 18+ (global fetch). It speaks MCP over stdio — JSON-RPC 2.0, one message
 // per line — so stdout carries protocol messages only.
 //
-// The API key comes from one environment variable, MEDIA_GEN_API_KEY, which the user sets wherever
-// their agent reads its environment. It goes to openrouter.ai and nowhere else: never into a
-// result, never onto disk.
+// Each key comes from one environment variable, which the user sets wherever their agent reads its
+// environment: MEDIA_GEN_API_KEY goes to openrouter.ai and nowhere else; the optional
+// MEDIA_GEN_GOOGLE_API_KEY goes to generativelanguage.googleapis.com and nowhere else. Neither goes
+// into a result or onto disk.
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -16,6 +18,16 @@ import readline from 'node:readline';
 const SERVER = { name: 'media-gen', version: '0.2.4' };
 const API = 'https://openrouter.ai/api/v1';
 const PROTOCOL = '2025-06-18';
+
+const OPENROUTER = 'openrouter';
+const GOOGLE = 'google-ai-studio';
+const GOOGLE_API = 'https://generativelanguage.googleapis.com/v1beta';
+// Pinned so a change to the Interactions API's shape can't arrive unannounced.
+const GOOGLE_REVISION = '2026-05-20';
+// Google's own price list, in Markdown. Read live, like OpenRouter's catalogue, so prices don't go stale here.
+const GOOGLE_PRICING = 'https://aistudio.google.com/docs/pricing.md';
+// Nano Banana models can think before they draw, billed at the text rate. A cautious allowance per image.
+const GOOGLE_THINKING_TOKENS = 1000;
 
 // Rough output tokens in a ~1K image, for token-priced image models. Good enough to check a
 // spending threshold; the real charge comes back with the result.
@@ -44,6 +56,15 @@ const compact = (obj) =>
 // ── Key ─────────────────────────────────────────────────────────────────────────────────────────
 
 const KEY_VAR = 'MEDIA_GEN_API_KEY';
+const GOOGLE_KEY_VAR = 'MEDIA_GEN_GOOGLE_API_KEY';
+
+const whereToPut = (name) => [
+  `   - Claude Code, terminal or desktop app: ~/.claude/settings.json, "env": { "${name}": "<the key>" }. The desktop app does not read shell profiles.`,
+  `   - An agent started from a terminal: export ${name}=<the key> in the shell profile, e.g. ~/.zshenv.`,
+  `   - Codex: it does not pass the shell environment on by itself. Also list "${name}" in env_vars in this server's [mcp_servers.<name>] table in ~/.codex/config.toml.`,
+  '   - Any other agent: its own setting for the environment of MCP servers.',
+  '   The key then sits in a plain-text file; that is the trade-off of this setup.',
+];
 
 const NO_KEY = [
   `${KEY_VAR} is not set, so nothing was generated and nothing was spent.`,
@@ -51,33 +72,54 @@ const NO_KEY = [
   '1. Sign in at https://openrouter.ai and add credit at https://openrouter.ai/settings/credits (a key on an empty account is refused).',
   '2. Make a key just for this at https://openrouter.ai/settings/keys and give it a spend limit, e.g. US$5.',
   `3. Put it in the environment variable ${KEY_VAR}, wherever the agent running this server takes its environment from:`,
-  `   - Claude Code, terminal or desktop app: ~/.claude/settings.json, "env": { "${KEY_VAR}": "<the key>" }. The desktop app does not read shell profiles.`,
-  `   - An agent started from a terminal: export ${KEY_VAR}=<the key> in the shell profile, e.g. ~/.zshenv.`,
-  `   - Codex: it does not pass the shell environment on by itself. Also add env_vars = ["${KEY_VAR}"] to this server's [mcp_servers.<name>] table in ~/.codex/config.toml.`,
-  '   - Any other agent: its own setting for the environment of MCP servers.',
-  '   The key then sits in a plain-text file; that is the trade-off of this setup.',
+  ...whereToPut(KEY_VAR),
   '4. Restart the agent.',
 ].join('\n');
 
-function apiKey() {
-  const value = process.env[KEY_VAR]?.trim();
-  if (!value) throw new ToolError(NO_KEY);
-  // A key is one run of printable characters. Anything else would make fetch throw an error that
-  // quotes the whole header, key included.
+const NO_GOOGLE_KEY = [
+  `${GOOGLE_KEY_VAR} is not set, so Google AI Studio is not connected. Nothing was generated and nothing was spent.`,
+  'Connecting it is optional: without it, everything runs on OpenRouter. If the user wants Google AI Studio, walk them through it. They do every step themselves: never ask for the key in the chat, and do not edit their files or run commands for them.',
+  '1. Make a key at https://aistudio.google.com/apikey, in a Google Cloud project with billing turned on. Google\'s image models have no free tier, so a key on a project without billing is refused.',
+  '2. Set a monthly spend cap for that project at https://aistudio.google.com/spend (Monthly spend cap > Edit spend cap). Google can overshoot it by about ten minutes of spending.',
+  `3. Put the key in the environment variable ${GOOGLE_KEY_VAR}, wherever the agent running this server takes its environment from:`,
+  ...whereToPut(GOOGLE_KEY_VAR),
+  '4. Restart the agent.',
+  'From then on, Google image models that Google AI Studio offers run there by themselves, and every result says which provider made it.',
+].join('\n');
+
+// A key is one run of printable characters. Anything else would make fetch throw an error that
+// quotes the whole header, key included.
+function checkKey(name, value) {
   if (!/^[\x21-\x7e]+$/.test(value)) {
     throw new ToolError(
-      `${KEY_VAR} has spaces, line breaks or other characters a key never has, so nothing was sent or spent. ` +
+      `${name} has spaces, line breaks or other characters a key never has, so nothing was sent or spent. ` +
         'The user sets it again, with the key alone.',
     );
   }
   return value;
 }
 
-// Last line of defence: whatever goes back to the model, the key is not in it.
-function redact(text) {
+function apiKey() {
   const value = process.env[KEY_VAR]?.trim();
-  if (value && value.length >= 8) text = text.split(value).join('[key]');
-  return text.replace(/sk-or-[\w-]{8,}/g, '[key]');
+  if (!value) throw new ToolError(NO_KEY);
+  return checkKey(KEY_VAR, value);
+}
+
+const googleConnected = () => Boolean(process.env[GOOGLE_KEY_VAR]?.trim());
+
+function googleKey() {
+  const value = process.env[GOOGLE_KEY_VAR]?.trim();
+  if (!value) throw new ToolError(NO_GOOGLE_KEY);
+  return checkKey(GOOGLE_KEY_VAR, value);
+}
+
+// Last line of defence: whatever goes back to the model, no key is in it.
+function redact(text) {
+  for (const name of [KEY_VAR, GOOGLE_KEY_VAR]) {
+    const value = process.env[name]?.trim();
+    if (value && value.length >= 8) text = text.split(value).join('[key]');
+  }
+  return text.replace(/sk-or-[\w-]{8,}/g, '[key]').replace(/AIza[\w-]{30,}/g, '[key]');
 }
 
 // ── HTTP ────────────────────────────────────────────────────────────────────────────────────────
@@ -257,11 +299,17 @@ async function generationCost(id) {
 }
 
 // No balance here: the key's totals lag behind a fresh charge, so right after one they read high.
-function report({ model, files, cost, notes }) {
+// OpenRouter reports what it charged. Google reports only tokens, so its cost is worked out from
+// Google's published prices and says so.
+function report({ model, provider = OPENROUTER, files, cost, notes }) {
+  const google = provider === GOOGLE;
   return compact({
     model,
+    provider: google ? 'Google AI Studio' : 'OpenRouter',
     files,
-    cost_usd: cost == null ? 'not reported by OpenRouter' : round(cost),
+    cost_usd: cost == null ? (google ? 'not known: no usage or price to work it out from' : 'not reported by OpenRouter') : round(cost),
+    cost_basis:
+      cost == null ? undefined : google ? "estimated from Google's published prices; Google does not report charges" : 'charged, as reported by OpenRouter',
     notes,
   });
 }
@@ -360,8 +408,37 @@ const day = (t) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : undefine
 const about = (text) => text?.replace(/\s+/g, ' ').slice(0, 240);
 const newestFirst = (a, b) => (b.created ?? 0) - (a.created ?? 0);
 
-async function listModels({ kind, match }) {
-  const wanted = (m) => !match || `${m.id} ${m.name}`.toLowerCase().includes(match.toLowerCase());
+const matches = (match) => (m) => !match || `${m.id} ${m.name ?? ''}`.toLowerCase().includes(match.toLowerCase());
+
+// Without a Google key this is OpenRouter's list exactly as before. With one, Google's image models
+// join it: one row per model, marked with the provider it will run on.
+async function listModels({ kind, match, provider }) {
+  if (provider !== undefined && provider !== OPENROUTER && provider !== GOOGLE) {
+    throw new ToolError(`provider must be '${OPENROUTER}' or '${GOOGLE}'.`);
+  }
+  if (provider === GOOGLE) {
+    if (kind !== 'image') throw new ToolError('Google AI Studio is wired up for images only so far; music, speech and video run on OpenRouter.');
+    googleKey();
+    return googleImageRows(match);
+  }
+  const rows = await listOpenRouterModels({ kind, match });
+  if (kind !== 'image' || provider === OPENROUTER || !googleConnected()) return rows;
+
+  for (const row of rows) row.provider = OPENROUTER;
+  try {
+    for (const g of await googleImageRows(match)) {
+      const i = rows.findIndex((r) => r.id === g.id);
+      if (i < 0) rows.unshift(g);
+      else rows[i] = compact({ ...g, released: rows[i].released, about: rows[i].about, also_on: `${OPENROUTER}: pass provider '${OPENROUTER}' to use it there` });
+    }
+  } catch (error) {
+    rows.unshift({ provider: GOOGLE, error: `Google AI Studio's models could not be listed: ${error.message}` });
+  }
+  return rows;
+}
+
+async function listOpenRouterModels({ kind, match }) {
+  const wanted = matches(match);
 
   if (kind === 'image') {
     const { data } = await getJson('/images/models', { auth: false });
@@ -426,7 +503,37 @@ async function listModels({ kind, match }) {
 
 // ── Image ───────────────────────────────────────────────────────────────────────────────────────
 
+// Which provider makes this image, settled before anything is sent. Without a Google key, always
+// OpenRouter. With one, a Google model id (google/<id>, or the bare <id>) runs on Google AI Studio
+// when it is one list_models shows there: offered to this key and priced on Google's page. Anything
+// else stays on OpenRouter. Once a request is sent, it never moves to the other provider.
+async function imageRoute(a) {
+  const id = typeof a.model === 'string' ? a.model.trim() : '';
+  const bare = id.replace(/^google\//, '');
+  if (a.provider === OPENROUTER) return { provider: OPENROUTER };
+  if (a.provider === GOOGLE) return { provider: GOOGLE, model: bare };
+  if (a.provider !== undefined) throw new ToolError(`provider must be '${OPENROUTER}' or '${GOOGLE}'.`);
+  if (!googleConnected() || !bare || (id.includes('/') && !id.startsWith('google/'))) return { provider: OPENROUTER };
+  let models;
+  try {
+    models = await googleImageModels();
+  } catch (error) {
+    throw new ToolError(
+      `Could not check which models Google AI Studio offers this key, so nothing was sent or spent. ${error.message} ` +
+        `The user fixes ${GOOGLE_KEY_VAR}, or, with their yes, call again with provider '${OPENROUTER}'.`,
+    );
+  }
+  if (models.has(bare)) return { provider: GOOGLE, model: bare };
+  return { provider: OPENROUTER, note: `${bare} is not among Google AI Studio's priced image models for this key, so it ran on OpenRouter.` };
+}
+
 async function generateImage(a) {
+  const route = await imageRoute(a);
+  if (route.provider === GOOGLE) return generateGoogleImage(a, route.model);
+  return generateOpenRouterImage(a, route.note);
+}
+
+async function generateOpenRouterImage(a, routeNote) {
   const outPath = await prepareOut(a.out_path);
   const count = Math.max(1, Math.min(a.count ?? 1, 20));
   const endpoint = await imageEndpoint(a.model).catch(() => null);
@@ -457,7 +564,7 @@ async function generateImage(a) {
   );
 
   const items = [];
-  const notes = [];
+  const notes = routeNote ? [routeNote] : [];
   let cost = 0;
   let costKnown = true;
   for (const { ok, error } of results) {
@@ -491,6 +598,304 @@ async function generateImage(a) {
   const { files, note } = await save(outPath, items);
   if (note) notes.push(note);
   return report({ model: a.model, files, cost: total, notes: notes.join(' ') || undefined });
+}
+
+// ── Google AI Studio (images) ───────────────────────────────────────────────────────────────────
+
+const GOOGLE_HINTS = {
+  400: 'A field or value this model does not accept. Check the model\'s guide at https://aistudio.google.com/docs/models/<model id>.md.',
+  401: `The key was refused. The user checks ${GOOGLE_KEY_VAR}: the whole key, not deleted (https://aistudio.google.com/apikey).`,
+  403: `The key was refused for this request. The user checks ${GOOGLE_KEY_VAR}, and that its project has billing turned on: Google's image models have no free tier.`,
+  404: 'This model is not available to this key.',
+  429: "Over the project's quota or rate limit, or its monthly spend cap. Wait and retry, or, with the user's yes, call again with provider 'openrouter'.",
+};
+
+async function googleFailure(res) {
+  const text = await res.text().catch(() => '');
+  let detail = text;
+  try {
+    const { error } = JSON.parse(text);
+    detail = [error?.status, error?.message].filter(Boolean).join(': ') || text;
+  } catch {}
+  // A bad key comes back as 400 INVALID_ARGUMENT, "API key not valid", not as 401.
+  const badKey = /API[_ ]KEY/i.test(text) && /invalid|not valid|expired/i.test(text);
+  const hint = badKey
+    ? GOOGLE_HINTS[401]
+    : GOOGLE_HINTS[res.status] ?? (res.status >= 500 ? 'Google failed on its side. It does not say whether it billed for this; the Spend page at https://aistudio.google.com/spend does, after a few minutes.' : '');
+  return new ToolError(`Google AI Studio answered ${res.status}: ${String(detail).slice(0, 800)} ${hint}`.trim());
+}
+
+// The key goes in a header only, never in the URL, so no error or log can carry it.
+async function googleJson(method, pathname, body) {
+  const headers = { 'x-goog-api-key': googleKey() };
+  if (body !== undefined) Object.assign(headers, { 'Content-Type': 'application/json', 'Api-Revision': GOOGLE_REVISION });
+  const res = await fetch(GOOGLE_API + pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!res.ok) throw await googleFailure(res);
+  return res.json();
+}
+
+// Every model this key can use, by id, with its display name. Free.
+let googleModelsPending;
+function googleModels() {
+  googleModelsPending ??= (async () => {
+    const models = new Map();
+    let token = '';
+    do {
+      const page = await googleJson('GET', `/models?pageSize=1000${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`);
+      for (const m of page.models ?? []) models.set(String(m.name).replace(/^models\//, ''), m.displayName);
+      token = page.nextPageToken;
+    } while (token);
+    return models;
+  })();
+  googleModelsPending.catch(() => {
+    googleModelsPending = undefined;
+  });
+  return googleModelsPending;
+}
+
+// Google's price page has one section per model. An image model's Standard table reads, e.g.:
+//   Input price  Not available  $1.50 (text/image/video)
+//   Output price Not available  $7.50 (text and thinking) $30.00 (images)
+//                Equivalent to $0.0336 per 1K image, $0.0504 per 2K image, …
+// Prices are per million tokens, except the per-image ones. A model whose section has no image
+// rate is not an image model, which is also how the image models are told apart: the models list
+// does not say what a model makes.
+function parseGooglePrices(markdown) {
+  const prices = new Map();
+  for (const section of markdown.split(/\n(?=## )/)) {
+    const id = section.match(/^\*\[`([^`]+)`\]/m)?.[1];
+    if (!id) continue;
+    const standard = section.split(/\nBatch\s*\n/)[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    const image = standard.match(/\$([\d.]+)\s*\(images?\)/)?.[1];
+    if (!image) continue;
+    const perImage = {};
+    for (const m of standard.matchAll(/\$([\d.]+) per ((?:[\d.]+K|512)(?:\/(?:[\d.]+K|512))*)(?: resolution)? image/g)) {
+      for (const size of m[2].split('/')) perImage[size === '0.5K' ? '512' : size] = Number(m[1]);
+    }
+    const inputCell = standard.match(/Input price (.*?) Output price/)?.[1] ?? '';
+    prices.set(id, {
+      input: Number(inputCell.match(/\$([\d.]+)/)?.[1]) || 0,
+      text: Number(standard.match(/\$([\d.]+)\s*\(text(?: and thinking)?\)/)?.[1]) || 0,
+      image: Number(image),
+      perImage,
+      freeTier: !/^\s*Not available/.test(inputCell),
+    });
+  }
+  return prices;
+}
+
+let googlePricesPending;
+function googlePrices() {
+  googlePricesPending ??= fetch(GOOGLE_PRICING).then(async (res) => {
+    if (!res.ok) throw new Error(`Google's price page answered ${res.status}`);
+    return parseGooglePrices(await res.text());
+  });
+  googlePricesPending.catch(() => {
+    googlePricesPending = undefined;
+  });
+  return googlePricesPending;
+}
+
+const GOOGLE_SIZES = ['512', '1K', '2K', '4K', '8K'];
+
+function googleImageSize(resolution) {
+  if (resolution == null || resolution === '') return undefined;
+  const size = String(resolution).trim().toUpperCase().replace(/^0\.5K$/, '512').replace(/PX$/, '');
+  if (!GOOGLE_SIZES.includes(size)) {
+    throw new ToolError(`resolution on Google AI Studio is one of ${GOOGLE_SIZES.join(', ')}, not '${resolution}'. Nothing was generated or spent.`);
+  }
+  return size;
+}
+
+function describeGooglePrice(p) {
+  const sizes = Object.entries(p.perImage).map(([size, usd]) => `$${usd} per ${size} image`);
+  return [
+    `output_image $${p.image}/M tokens${sizes.length ? ` (${sizes.join(', ')})` : ''}`,
+    p.text && `thinking $${p.text}/M tokens`,
+    p.input && `input $${p.input}/M tokens`,
+    !p.freeTier && 'no free tier',
+  ]
+    .filter(Boolean)
+    .join('; ');
+}
+
+// A cautious guess at a whole request, used only to decide whether to ask the user first. A size
+// the price page doesn't list is priced as the dearest size it does.
+function estimateGoogleImage(p, { size = '1K', count, references }) {
+  if (!p) return undefined;
+  const listed = Object.values(p.perImage);
+  const perImage = p.perImage[size] ?? (listed.length ? Math.max(...listed) : undefined);
+  if (perImage == null) return undefined;
+  const perCall = (references * TOKENS_PER_1K_IMAGE * p.input + GOOGLE_THINKING_TOKENS * p.text) / 1e6;
+  return (perImage + perCall) * count;
+}
+
+// What one call cost at the published rates. Thinking is billed at the text rate, on top of the output.
+// If images came back but the usage doesn't break out their tokens, they are priced per image at the
+// size asked for; failing that, the cost is unknown rather than too low.
+function googleCost(p, usage, { images, size = '1K' }) {
+  if (!p || !usage) return undefined;
+  const imageTokens = (usage.output_tokens_by_modality ?? []).filter((m) => m.modality === 'image').reduce((sum, m) => sum + (m.tokens ?? 0), 0);
+  const output = usage.total_output_tokens ?? 0;
+  const thought = usage.total_thought_tokens ?? 0;
+  const input = usage.total_input_tokens ?? 0;
+  if (!output && !input) return undefined;
+  let imageCost = imageTokens * p.image;
+  let otherOutput = Math.max(output - imageTokens, 0);
+  if (images > 0 && !imageTokens) {
+    const perImage = p.perImage[size];
+    if (perImage == null) return undefined;
+    imageCost = perImage * images * 1e6;
+    otherOutput = 0; // the image tokens are somewhere in here; don't charge them twice
+  }
+  return (input * p.input + imageCost + (otherOutput + thought) * p.text) / 1e6;
+}
+
+// The Google models image requests can go to: offered to this key, and priced as an image model on
+// Google's page. list_models and the routing both use this one set, so they never disagree.
+async function googleImageModels() {
+  const [models, prices] = await Promise.all([googleModels(), googlePrices()]);
+  return new Map([...prices].filter(([id]) => models.has(id)).map(([id, p]) => [id, { name: models.get(id) ?? id, p }]));
+}
+
+async function googleImageRows(match) {
+  return [...(await googleImageModels())]
+    .map(([id, { name, p }]) => ({ id: `google/${id}`, name, p }))
+    .filter(matches(match))
+    .map(({ id, name, p }) =>
+      compact({
+        id,
+        name,
+        provider: GOOGLE,
+        price: describeGooglePrice(p),
+        options:
+          `resolution: ${Object.keys(p.perImage).join('|') || '1K'}; aspect_ratio: 1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9|21:9 and more on newer models; ` +
+          'background: auto|transparent|opaque on newer models; output_format: png|jpeg; one image per call',
+        guide: `https://aistudio.google.com/docs/models/${id.slice('google/'.length)}.md`,
+      }),
+    );
+}
+
+// Images go to Google as raw base64 with their type, not as data URLs.
+async function googleImageInputs(refs = []) {
+  return Promise.all(
+    refs.map(async (ref) => {
+      const dataUrl = /^data:([^;,]+);base64,(.*)$/s.exec(ref);
+      if (dataUrl) return { type: 'image', mime_type: dataUrl[1], data: dataUrl[2] };
+      let buf;
+      let mime;
+      if (/^https?:/i.test(ref)) {
+        const res = await fetch(ref).catch(() => null);
+        if (!res?.ok) throw new ToolError(`Cannot download ${ref}. Nothing was generated or spent.`);
+        buf = Buffer.from(await res.arrayBuffer());
+        mime = res.headers.get('content-type')?.split(';')[0].trim();
+      } else {
+        const file = path.resolve(ref);
+        buf = await readFile(file).catch(() => {
+          throw new ToolError(`Cannot read ${file}. Nothing was generated or spent.`);
+        });
+        mime = MIME[path.extname(file).toLowerCase()];
+      }
+      mime = MIME[sniff(buf)] ?? mime;
+      if (!mime?.startsWith('image/')) throw new ToolError(`${ref} is not an image Google can take: use png, jpg, webp or gif. Nothing was generated or spent.`);
+      return { type: 'image', mime_type: mime, data: buf.toString('base64') };
+    }),
+  );
+}
+
+const NO_SWITCH = `Nothing was moved to OpenRouter on its own. If the user wants, call again with provider '${OPENROUTER}'.`;
+
+async function generateGoogleImage(a, model) {
+  const outPath = await prepareOut(a.out_path);
+  if (!model) throw new ToolError('model is required: an id from list_models kind=image.');
+  if (a.quality != null) {
+    throw new ToolError("quality is not an option on Google AI Studio's image models; leave it out (resolution sets the size). Nothing was generated or spent.");
+  }
+  const format = a.output_format?.toLowerCase();
+  let mime;
+  if (format === 'png') mime = 'image/png';
+  else if (format === 'jpg' || format === 'jpeg') mime = 'image/jpeg';
+  else if (format) throw new ToolError(`Google AI Studio makes png or jpeg, not ${format}. Nothing was generated or spent.`);
+  const size = googleImageSize(a.resolution);
+  const count = Math.max(1, Math.min(a.count ?? 1, 20));
+  googleKey();
+
+  const price = (await googlePrices().catch(() => undefined))?.get(model);
+  const estimate = estimateGoogleImage(price, { size, count, references: a.references?.length ?? 0 });
+  if (a.user_approved !== true) {
+    const where = `on Google AI Studio (${model})`;
+    if (count >= ASK_AT_COUNT) throw mustAsk(`${count} images in one request ${where}`, estimate);
+    if (estimate != null && estimate >= ASK_AT_USD) throw mustAsk(`This request ${where}`, estimate);
+    // Unpriced only when the model was named with provider 'google-ai-studio' and isn't on Google's
+    // price page, or the page could not be read. Either way, ask even for one image.
+    if (estimate == null) throw mustAsk(`${count > 1 ? `${count} images` : 'An image'} ${where}, whose price could not be found on Google's price page,`);
+  }
+
+  const input = [{ type: 'text', text: a.prompt }, ...(await googleImageInputs(a.references))];
+  const extra = a.extra ?? {};
+  const responseFormat = compact({ ...extra.response_format, type: 'image', mime_type: mime, aspect_ratio: a.aspect_ratio, image_size: size, background: a.background });
+  // Fields from extra come first, so they cannot undo the model, the input or store: false.
+  // store: false, because by default Google keeps every request, reference images included, for up to 55 days.
+  const results = await mapLimit(Array.from({ length: count }, (_, i) => i), 2, (i) =>
+    googleJson(
+      'POST',
+      '/interactions',
+      compact({
+        ...extra,
+        model,
+        input,
+        response_format: responseFormat,
+        generation_config: a.seed == null ? extra.generation_config : { ...extra.generation_config, seed: a.seed + i },
+        store: false,
+      }),
+    ),
+  );
+
+  const items = [];
+  const notes = [];
+  const said = [];
+  let cost = 0;
+  let costKnown = true;
+  for (const { ok, error } of results) {
+    if (error) {
+      notes.push(`One image failed: ${error.message}`);
+      continue;
+    }
+    const before = items.length;
+    for (const step of ok.steps ?? []) {
+      if (step.type !== 'model_output') continue; // thought steps can carry draft images
+      for (const part of step.content ?? []) {
+        if (part.type === 'text' && part.text?.trim()) said.push(part.text.trim());
+        if (part.type !== 'image') continue;
+        let buf;
+        if (part.data) buf = Buffer.from(part.data, 'base64');
+        else if (part.uri) {
+          const res = await fetch(part.uri).catch(() => null);
+          if (!res?.ok) {
+            notes.push('One image was made but could not be downloaded.');
+            continue;
+          }
+          buf = Buffer.from(await res.arrayBuffer());
+        } else continue;
+        items.push({ buf, ext: extFor(buf, part.mime_type, path.extname(outPath) || '.png') });
+      }
+    }
+    if (items.length === before && ok.status && ok.status !== 'completed') notes.push(`One call ended as '${ok.status}'.`);
+    const one = googleCost(price, ok.usage, { images: items.length - before, size });
+    if (one == null) costKnown = false;
+    else cost += one;
+  }
+  if (!results.some((r) => r.ok)) throw new ToolError(`${notes.join(' ')} ${NO_SWITCH}`);
+  if (said.length) notes.push(`The model said: ${said.join(' / ').slice(0, 800)}`);
+  const total = costKnown ? cost : undefined;
+  if (!items.length) {
+    notes.push('No image came back; the prompt may have been refused.');
+    return report({ model: `google/${model}`, provider: GOOGLE, cost: total, notes: notes.join(' ') });
+  }
+  if (items.length < count) notes.push(`Asked for ${count}, got ${items.length}. ${NO_SWITCH}`);
+  const { files, note } = await save(outPath, items);
+  if (note) notes.push(note);
+  return report({ model: `google/${model}`, provider: GOOGLE, files, cost: total, notes: notes.join(' ') || undefined });
 }
 
 // ── Speech ──────────────────────────────────────────────────────────────────────────────────────
@@ -724,7 +1129,13 @@ async function videoStatus(a) {
 const SPEND =
   "Spends the user's money. The first generation in a conversation needs the user's yes to start using the paid API; " +
   `after that, ask first only when one request makes ${ASK_AT_COUNT} or more items or is estimated at US$${ASK_AT_USD} or more. ` +
-  'Afterwards, tell the user which model you used and the cost this reports.';
+  'Afterwards, tell the user which model and provider you used and the cost this reports.';
+
+const providerParam = (what) => ({
+  type: 'string',
+  enum: [OPENROUTER, GOOGLE],
+  description: what,
+});
 
 const str = (description) => ({ type: 'string', description });
 const extra = {
@@ -739,12 +1150,16 @@ const TOOLS = [
     name: 'list_models',
     description:
       'List the OpenRouter models that make one kind of media right now, newest first, with prices and options. ' +
+      `When ${GOOGLE_KEY_VAR} is set, Google AI Studio's image models join the image list, each row naming the provider it runs on. ` +
       "Free: needs no key and spends nothing. Speech 'prompt' prices are per input character for most models; a music price that reads 'see about' is in 'about'.",
     inputSchema: {
       type: 'object',
       properties: {
         kind: { type: 'string', enum: ['image', 'music', 'speech', 'video'] },
         match: str("Keep only models whose id or name contains this, e.g. 'gemini', 'flux', 'lyria'."),
+        provider: providerParam(
+          `Only this provider's models. '${GOOGLE}' without its key set answers with the steps to connect it, spending nothing.`,
+        ),
       },
       required: ['kind'],
     },
@@ -752,7 +1167,9 @@ const TOOLS = [
   },
   {
     name: 'generate_image',
-    description: `Make or edit images with an OpenRouter image model and save them. ${SPEND}`,
+    description:
+      'Make or edit images and save them. They run on OpenRouter, except that when ' +
+      `${GOOGLE_KEY_VAR} is set, a Google model that Google AI Studio offers runs there. The result names the provider. ${SPEND}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -761,7 +1178,10 @@ const TOOLS = [
         out_path: outPath,
         count: { type: 'integer', minimum: 1, maximum: 20, description: 'How many images. Default 1.' },
         aspect_ratio: str("e.g. '1:1', '16:9', '9:16' — whatever the model lists."),
-        resolution: str("e.g. '1K', '2K', '4K' — for models that take it."),
+        resolution: str("e.g. '1K', '2K', '4K' — for models that take it. Google AI Studio also has '512' and '8K' on some models."),
+        provider: providerParam(
+          'Leave it out and the server picks as above. Set it only when the user asked for one provider, or after a failure, with their yes, to move to the other.',
+        ),
         quality: str("'low' | 'medium' | 'high' — for models that take it."),
         background: str("'transparent' | 'opaque' | 'auto' — for models that take it."),
         output_format: str("e.g. 'png', 'webp', 'svg' — for models that take it."),
@@ -859,7 +1279,8 @@ const TOOLS = [
     name: 'check_balance',
     description:
       "How much the user's OpenRouter key has spent and how much of its limit is left. Free. " +
-      'The totals can take a few minutes to include the latest generations.',
+      'The totals can take a few minutes to include the latest generations. OpenRouter only: Google AI Studio has no such API; ' +
+      'its spending shows at https://aistudio.google.com/spend, a few minutes late.',
     inputSchema: { type: 'object', properties: {} },
     run: keyStatus,
   },

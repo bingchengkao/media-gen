@@ -12,7 +12,8 @@ A Claude Code plugin that makes images, music, speech and video through
 - **It explores with more than one model.** When you want a few directions to choose between,
   Claude tries the same brief on up to three models: each draws in its own way — light, texture,
   finish — which rewording alone moves only a little. Each file is named after its model.
-- **It tells you what each generation cost**, and which model made it, counting every retry.
+- **It tells you what each generation cost**, which model made it and on which provider, counting
+  every retry.
 - **It picks the model.** OpenRouter adds new models every month, so Claude checks what is there
   today, prefers the Nano Banana, GPT Image and FLUX families for images, and reads the chosen
   model's guide before prompting it.
@@ -66,6 +67,33 @@ Needs Node 18 or newer on your `PATH`.
 If you skip this, nothing breaks: the first time Claude tries to generate, the tool refuses, spends
 nothing, and Claude walks you through these steps.
 
+## Google AI Studio (optional, images)
+
+OpenRouter is all you need. If you also have a Google AI Studio (Gemini API) key, Google's image
+models (Nano Banana) can run on it instead: some reach Google before OpenRouter has them. Music,
+speech and video stay on OpenRouter.
+
+1. Make a key at <https://aistudio.google.com/apikey>, in a Google Cloud project with billing
+   turned on: Google's image models have no free tier.
+2. Set a **monthly spend cap** for that project at <https://aistudio.google.com/spend>. Google can
+   overshoot it by about ten minutes of spending.
+3. Put the key in a second environment variable, `MEDIA_GEN_GOOGLE_API_KEY`, the same way as
+   `MEDIA_GEN_API_KEY` above (for Codex, add it to `env_vars` too). Restart your agent.
+
+From then on:
+
+- A Google model that AI Studio offers to your key runs there by itself; everything else runs on
+  OpenRouter. `list_models` shows each model on the provider it will run on.
+- Every result names its provider. OpenRouter reports what it charged; Google reports only tokens,
+  so the server works the cost out from Google's published prices and labels it an estimate.
+- A request sent to one provider never moves to the other on its own: a failed one may still have
+  been charged.
+- Requests opt out of Google's storage (`store: false`); by default Google keeps them for up to 55 days.
+- `check_balance` covers OpenRouter only; Google's spending shows on its Spend page.
+
+Not sure whether it's connected? Ask your agent to list image models on Google AI Studio: without
+the key it spends nothing and gives these steps.
+
 ## Using it with another agent
 
 The server is plain MCP over stdio. Point your agent's MCP settings at
@@ -83,7 +111,7 @@ already charged for the result, and may pay for it twice by retrying. For Codex,
 [mcp_servers.media-gen]
 command = "node"
 args = ["/absolute/path/to/media-gen/plugins/media-gen/server/index.mjs"]
-env_vars = ["MEDIA_GEN_API_KEY"]
+env_vars = ["MEDIA_GEN_API_KEY", "MEDIA_GEN_GOOGLE_API_KEY"]
 tool_timeout_sec = 600
 ```
 
@@ -92,7 +120,7 @@ tool_timeout_sec = 600
 | Part | What it does |
 |---|---|
 | `skills/generate/SKILL.md` | When to generate, when to ask first, how to choose a model, what to report. |
-| `server/index.mjs` | A small MCP server with no dependencies. It reads the key and talks to OpenRouter. |
+| `server/index.mjs` | A small MCP server with no dependencies. It reads the keys and talks to OpenRouter, and to Google AI Studio when connected. |
 
 Its tools: `list_models` (free, no key), `generate_image`, `generate_music`, `generate_speech`,
 `generate_video` + `video_status`, and `check_balance`. Files are never overwritten: a second
@@ -104,4 +132,5 @@ Its tools: `list_models` (free, no key), `generate_image`, `generate_music`, `ge
 node scripts/smoke.mjs
 ```
 
-It starts the server with no key, lists live models, and checks every refusal.
+It starts the server with no key, lists live models, and checks every refusal. The Google AI Studio
+checks run against a stand-in for Google's API (`scripts/fake-google.mjs`), never against Google.
